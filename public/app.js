@@ -13,6 +13,7 @@ const NAV_GROUPS = [
     label: "Parts & Billing",
     items: [
       { id: "parts-sales", title: "Parts Sale Invoices", formIds: [38, 39, 115, 116] },
+      { id: "parts-job-bills", title: "Job Bills", formIds: [38, 39, 115, 116] },
       { id: "parts-stock", title: "Parts Stock Management", formIds: [2, 108, 109, 110, 148, 169] },
       { id: "parts-catalog", title: "Product Master", formIds: [2, 108, 109, 110, 148, 169] },
       { id: "parts-purchases", title: "Parts Purchases", formIds: [45, 46, 118, 119] },
@@ -181,6 +182,9 @@ async function renderCurrentRoute() {
         break;
       case "parts-sales":
         await renderPartsSales(main, 1, state.routeParams.form_type ?? "0", state.routeParams.q || "");
+        break;
+      case "parts-job-bills":
+        await renderPartsSales(main, 1, "1", state.routeParams.q || "");
         break;
       case "parts-stock":
         await renderPartsStock(main, 1, state.routeParams.filter || "all", state.routeParams.cat_id || "", state.routeParams.q || "");
