@@ -183,7 +183,7 @@ async function renderCurrentRoute() {
         await renderPartsSales(main, 1, state.routeParams.form_type ?? "0", state.routeParams.q || "");
         break;
       case "parts-stock":
-        await renderPartsStock(main, 1, state.routeParams.filter || "in_stock", state.routeParams.cat_id || "", state.routeParams.q || "");
+        await renderPartsStock(main, 1, state.routeParams.filter || "all", state.routeParams.cat_id || "", state.routeParams.q || "");
         break;
       case "parts-catalog":
         await renderProducts(main);
@@ -713,9 +713,11 @@ async function renderVehicleHistory(container, q = "") {
 
 /* ---------- Parts & Stock ---------- */
 async function renderProducts(container, page = 1, q = "", catId = "", stockFilter = "all") {
+  const prodQs = new URLSearchParams({ page, page_size: 50, q, stock_filter: stockFilter });
+  if (catId) prodQs.set("category_id", catId);
   const [{ categories }, data] = await Promise.all([
     api("/api/parts/categories"),
-    api(`/api/parts/products?${new URLSearchParams({ page, page_size: 50, q, category_id: catId, stock_filter: stockFilter })}`),
+    api(`/api/parts/products?${prodQs}`),
   ]);
   container.innerHTML = `
     <div class="page-header"><div><h2>Product Master &amp; Catalog</h2><p>${fmtInt(data.total)} parts in catalog (click any part code for Stock Movement Ledger)</p></div></div>
@@ -759,12 +761,14 @@ async function renderProducts(container, page = 1, q = "", catId = "", stockFilt
 }
 
 /* ---------- Parts Stock Management & Inventory Valuation ---------- */
-async function renderPartsStock(container, page = 1, filter = "in_stock", catId = "", q = "") {
+async function renderPartsStock(container, page = 1, filter = "all", catId = "", q = "") {
   container.innerHTML = `<div class="loading-state">Loading Parts Stock &amp; Valuation...</div>`;
+  const stkQs = new URLSearchParams({ page, page_size: 50, stock_filter: filter, q });
+  if (catId) stkQs.set("category_id", catId);
   const [summary, catsData, stockData] = await Promise.all([
     api("/api/parts/stock-summary"),
     api("/api/parts/categories"),
-    api(`/api/parts/products?page=${page}&page_size=50&stock_filter=${filter}&category_id=${catId}&q=${encodeURIComponent(q)}`),
+    api(`/api/parts/products?${stkQs}`),
   ]);
 
   container.innerHTML = `
@@ -802,9 +806,10 @@ async function renderPartsStock(container, page = 1, filter = "in_stock", catId 
       <div class="card-body">
         <div class="toolbar">
           <select id="stk-filter">
-            <option value="in_stock" ${filter === "in_stock" ? "selected" : ""}>In Stock Only (&gt; 0)</option>
-            <option value="all" ${filter === "all" ? "selected" : ""}>All Catalog Items</option>
-            <option value="zero_or_low" ${filter === "zero_or_low" ? "selected" : ""}>Low Stock / Reorder Alert</option>
+            <option value="all" ${filter === "all" ? "selected" : ""}>All Parts Catalog</option>
+            <option value="non_zero" ${filter === "non_zero" ? "selected" : ""}>Active Parts (With Movement)</option>
+            <option value="in_stock" ${filter === "in_stock" ? "selected" : ""}>Positive Stock Only (&gt; 0)</option>
+            <option value="zero_or_low" ${filter === "zero_or_low" ? "selected" : ""}>Zero / Reorder Alert</option>
           </select>
           <select id="stk-cat">
             <option value="">All Categories</option>

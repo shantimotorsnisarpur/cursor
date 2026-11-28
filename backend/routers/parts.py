@@ -20,8 +20,9 @@ def list_categories(user: dict[str, Any] = Depends(require_form_access(2, 108, 1
 @router.get("/products")
 def list_products(
     q: str = Query(""),
-    category_id: int | None = Query(None),
-    stock_filter: str = Query("all"),  # all | in_stock | zero_or_low
+    category_id: str | None = Query(None),
+    stock_filter: str = Query("all"),  # all | in_stock | non_zero | zero_or_low
+    parts_only: bool = Query(True),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     user: dict[str, Any] = Depends(require_form_access(2, 108, 109, 110, 148, 169)),
@@ -29,11 +30,17 @@ def list_products(
     clauses = ['p."iCompID" = :cid']
     params: dict[str, Any] = {"cid": COMPANY_ID}
 
-    if category_id:
+    cat_id_int = int(category_id.strip()) if category_id and category_id.strip().isdigit() else None
+    if cat_id_int:
         clauses.append('p."iCategoryID" = :cat_id')
-        params["cat_id"] = category_id
+        params["cat_id"] = cat_id_int
+    elif parts_only:
+        clauses.append('COALESCE(p."iCategoryID", 1) NOT IN (8, 9, 11)')
+
     if stock_filter == "in_stock":
         clauses.append('COALESCE(sc."fQty", 0) > 0')
+    elif stock_filter == "non_zero":
+        clauses.append('COALESCE(sc."fQty", 0) <> 0')
     elif stock_filter == "zero_or_low":
         clauses.append('COALESCE(sc."fQty", 0) <= COALESCE(p."iReOrdLevel", 0)')
 
@@ -290,7 +297,7 @@ def get_stock_summary(
             COUNT(DISTINCT CASE WHEN COALESCE(sc."fQty", 0) <= 0 THEN p."iProductID" END) AS zero_stock_count
         FROM "tblProductMast" p
         LEFT JOIN "tblProductStockCache" sc ON p."iProductID" = sc."iProductID"
-        WHERE p."iCompID" = :cid
+        WHERE p."iCompID" = :cid AND COALESCE(p."iCategoryID", 1) NOT IN (8, 9, 11)
         """,
         params,
     ) or {}
@@ -304,7 +311,7 @@ def get_stock_summary(
         FROM "tblProductMast" p
         LEFT JOIN "tblProductStockCache" sc ON p."iProductID" = sc."iProductID"
         LEFT JOIN "tblCategoryMast" c ON p."iCategoryID" = c."iCategoryID"
-        WHERE p."iCompID" = :cid AND COALESCE(sc."fQty",0) > 0
+        WHERE p."iCompID" = :cid AND COALESCE(p."iCategoryID", 1) NOT IN (8, 9, 11) AND COALESCE(sc."fQty",0) <> 0
         GROUP BY c."iCategoryID", c."vCategoryName"
         ORDER BY valuation_cost DESC
         LIMIT 10
