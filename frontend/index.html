@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoWheel Cloud — Dealership &amp; Workshop Portal</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Login Screen -->
+  <div id="login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-badge">AW</div>
+        <div>
+          <h1>AutoWheel Cloud</h1>
+          <p id="login-company-subtitle">Dealership &amp; Workshop Management Portal</p>
+        </div>
+      </div>
+      <form id="login-form" class="login-form">
+        <label>
+          <span>AutoWheel Username</span>
+          <input type="text" id="login-username" placeholder="e.g. Admin" autocomplete="username" required />
+        </label>
+        <label>
+          <span>Password</span>
+          <input type="password" id="login-password" placeholder="Enter your AutoWheel password" autocomplete="current-password" required />
+        </label>
+        <div id="login-error" class="alert-error hidden"></div>
+        <button type="submit" id="login-btn" class="btn btn-primary btn-block">Sign In to AutoWheel Cloud</button>
+      </form>
+      <div class="login-foot">
+        Mirrors desktop users, permissions (<code>tblUserRights</code>), and Financial Years (<code>tblFinYear</code>).
+      </div>
+    </div>
+  </div>
+
+  <!-- App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-badge sm">AW</div>
+        <div class="sidebar-brand-text">
+          <strong id="company-name">SHANTI MOTORS</strong>
+          <small id="company-meta">Hero Authorised • Cloud</small>
+        </div>
+        <button id="close-sidebar-btn" class="icon-btn mobile-only" title="Close menu">&times;</button>
+      </div>
+      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+      <div class="sidebar-footer">
+        <div id="sync-status" class="sync-pill">Synced: --</div>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="menu-toggle-btn" class="icon-btn mobile-only" title="Open menu">&#9776;</button>
+          <div class="search-box">
+            <input type="search" id="global-search-input" placeholder="Quick search: Chassis No, Regn No, Customer, Mobile, Part, Job No..." />
+            <div id="global-search-results" class="search-dropdown hidden"></div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <label class="fy-picker">
+            <span>FY</span>
+            <select id="finyear-select"></select>
+          </label>
+          <div class="user-pill">
+            <div class="user-avatar" id="user-avatar">A</div>
+            <div class="user-info">
+              <strong id="user-display-name">Admin</strong>
+              <small id="user-role-label">Administrator</small>
+            </div>
+          </div>
+          <button id="logout-btn" class="btn btn-ghost btn-sm">Logout</button>
+        </div>
+      </header>
+
+      <main id="main-content" class="main-content">
+        <div class="loading-state">Loading AutoWheel data...</div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Detail / Printable Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <div class="modal-header no-print">
+        <h3 id="modal-title">Details</h3>
+        <div class="modal-actions">
+          <button id="modal-print-btn" class="btn btn-secondary btn-sm hidden">Print</button>
+          <button id="modal-close-btn" class="btn btn-ghost btn-sm">&times; Close</button>
+        </div>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

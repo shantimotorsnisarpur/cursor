@@ -1,0 +1,9 @@
+data/
+.env
+.venv/
+__pycache__/
+*.pyc
+sync_from_sqlserver.py
+requirements-sync.txt
+Dockerfile
+render.yaml

@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: autowheel-cloud
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        value: sqlite:////var/data/autowheel.db
+      - key: COMPANY_ID
+        value: "1"
+    disk:
+      name: autowheel-data
+      mountPath: /var/data
+      sizeGB: 1
