@@ -760,6 +760,46 @@ def sql_type_ddl(type_name: str) -> str:
     return "VARCHAR(500)"
 
 
+def get_current_year_id(ms_conn: pyodbc.Connection) -> int:
+    cur = ms_conn.cursor()
+    cur.execute("SELECT MAX(iFinYearID) FROM tblFinYear")
+    row = cur.fetchone()
+    return int(row[0]) if row and row[0] else 8
+
+
+def get_year_where_clause(table_name: str, year_id: int | None) -> str:
+    if not year_id:
+        return ""
+    yid = int(year_id)
+    mapping = {
+        "tblFinYear": f"iFinYearID = {yid}",
+        "tblSaleHead": f"iYearID = {yid}",
+        "tblSaleDetl": f"iSaleID IN (SELECT iSaleID FROM tblSaleHead WHERE iYearID = {yid})",
+        "tblPurHead": f"iYearID = {yid}",
+        "tblPurDetl": f"iPurID IN (SELECT iPurID FROM tblPurHead WHERE iYearID = {yid})",
+        "tblVchrHead": f"iYearID = {yid}",
+        "tblVchrDetl": f"iVchrID IN (SELECT iVchrID FROM tblVchrHead WHERE iYearID = {yid})",
+        "tblJobService": f"iYearID = {yid}",
+        "tblJobComplainRelation": f"iJobServiceID IN (SELECT iJobServiceID FROM tblJobService WHERE iYearID = {yid})",
+        "tblJobServiceLabourRelation": f"iJobServiceID IN (SELECT iJobServiceID FROM tblJobService WHERE iYearID = {yid})",
+        "tblEstmHead": f"iYearID = {yid}",
+        "tblEstmDetl": f"iEstmID IN (SELECT iEstmID FROM tblEstmHead WHERE iYearID = {yid})",
+        "tblIssueHead": f"iYearID = {yid}",
+        "tblIssueDetl": f"iIssueID IN (SELECT iIssueID FROM tblIssueHead WHERE iYearID = {yid})",
+        "tblAdstHead": f"iYearID = {yid}",
+        "tblAdstDetl": f"iAdstID IN (SELECT iAdstID FROM tblAdstHead WHERE iYearID = {yid})",
+        "tblVSaleHead": f"iYearID = {yid}",
+        "tblVSaleDetl": f"iSaleID IN (SELECT iSaleID FROM tblVSaleHead WHERE iYearID = {yid})",
+        "tblSaleReturnHead": f"iYearID = {yid}",
+        "tblSaleReturnDetl": f"iSaleReturnID IN (SELECT iSaleReturnID FROM tblSaleReturnHead WHERE iYearID = {yid})",
+        "tblPurReturnHead": f"iYearID = {yid}",
+        "tblPurReturnDetl": f"iPurReturnID IN (SELECT iPurReturnID FROM tblPurReturnHead WHERE iYearID = {yid})",
+        "tblQuotation": f"iYearID = {yid}",
+        "tblEnquiry": f"iYearID = {yid}",
+    }
+    return mapping.get(table_name, "")
+
+
 def sync_table_turso(
     ms_conn: pyodbc.Connection,
     turso: TursoClient,
@@ -768,6 +808,7 @@ def sync_table_turso(
     date_cols: list[str],
     index_specs: list[list[str]],
     fetch_batch: int = 4000,
+    where_clause: str = "",
 ) -> int:
     ms_cur = ms_conn.cursor()
     ms_cur.execute(
@@ -797,6 +838,8 @@ def sync_table_turso(
     ])
 
     select_sql = f"SELECT {', '.join('[' + c + ']' for c in valid_cols)} FROM [{table_name}]"
+    if where_clause:
+        select_sql += f" WHERE {where_clause}"
     ms_cur.execute(select_sql)
 
     num_cols = len(all_target_cols)
@@ -954,6 +997,129 @@ def rebuild_stock_cache_turso(turso: TursoClient) -> int:
     return int((res[0]["cnt"] if res else 0) or 0)
 
 
+def sync_carried_forward_ac_open_turso(ms_conn: pyodbc.Connection, turso: TursoClient, year_id: int) -> int:
+    """Compute exact carried-forward opening balances at the start of year_id from full SQL Server history."""
+    ms_cur = ms_conn.cursor()
+    ms_cur.execute(
+        """
+        SELECT
+            l.iLedgerID,
+            ROUND(ABS(COALESCE(op.open_net, 0) + COALESCE(tx.tx_net, 0)), 2) AS fOpenBal,
+            CASE WHEN (COALESCE(op.open_net, 0) + COALESCE(tx.tx_net, 0)) >= 0 THEN 2 ELSE 1 END AS iOpenType,
+            ? AS iYearID,
+            l.iCompID
+        FROM tblLedgerMast l
+        LEFT JOIN (
+            SELECT iLedgerID,
+                   SUM(CASE WHEN iOpenType = 2 THEN COALESCE(fOpenBal, 0) ELSE -COALESCE(fOpenBal, 0) END) AS open_net
+            FROM tblAcOpen
+            WHERE iYearID <= ?
+            GROUP BY iLedgerID
+        ) op ON l.iLedgerID = op.iLedgerID
+        LEFT JOIN (
+            SELECT vd.iLedgerID,
+                   SUM(CASE WHEN vd.iAmntType = 2 THEN COALESCE(vd.fAmnt, 0) ELSE -COALESCE(vd.fAmnt, 0) END) AS tx_net
+            FROM tblVchrDetl vd
+            INNER JOIN tblVchrHead vh ON vd.iVchrID = vh.iVchrID
+            WHERE vh.iYearID < ?
+            GROUP BY vd.iLedgerID
+        ) tx ON l.iLedgerID = tx.iLedgerID
+        WHERE ABS(COALESCE(op.open_net, 0) + COALESCE(tx.tx_net, 0)) > 0.005
+        """,
+        year_id, year_id, year_id,
+    )
+    rows = ms_cur.fetchall()
+    turso.execute_batch([
+        ('DROP TABLE IF EXISTS "tblAcOpen"', None),
+        ('CREATE TABLE "tblAcOpen" ("iLedgerID" INTEGER, "fOpenBal" DOUBLE PRECISION, "iOpenType" INTEGER, "iYearID" INTEGER, "iCompID" INTEGER)', None),
+    ])
+    if rows:
+        stmts: list[tuple[str, list[Any] | None]] = []
+        for start in range(0, len(rows), 80):
+            chunk = rows[start : start + 80]
+            ph = ", ".join("(?, ?, ?, ?, ?)" for _ in chunk)
+            args = [val for r in chunk for val in (int(r[0]), float(r[1]), int(r[2]), int(r[3]), int(r[4] or 1))]
+            stmts.append((f'INSERT INTO "tblAcOpen" ("iLedgerID", "fOpenBal", "iOpenType", "iYearID", "iCompID") VALUES {ph}', args))
+        for s_start in range(0, len(stmts), 25):
+            turso.execute_batch([("BEGIN", None)] + stmts[s_start : s_start + 25] + [("COMMIT", None)])
+    turso.execute_batch([
+        ('CREATE INDEX IF NOT EXISTS "ix_tblAcOpen_0" ON "tblAcOpen" ("iLedgerID", "iYearID")', None),
+    ])
+    return len(rows)
+
+
+def rebuild_stock_cache_from_mssql_turso(ms_conn: pyodbc.Connection, turso: TursoClient) -> int:
+    """Compute exact product stock across ALL years from SQL Server and write to Turso tblProductStockCache."""
+    ms_cur = ms_conn.cursor()
+    ms_cur.execute(
+        """
+        SELECT iProductID, ROUND(CAST(SUM(qty) AS FLOAT), 2) AS fQty
+        FROM (
+            SELECT iProductID, COALESCE(fQty, 0) AS qty FROM tblOpening
+            UNION ALL
+            SELECT iProductID, 1.0 AS qty FROM tblChassis WHERE vChassisFrom = 'OS'
+            UNION ALL
+            SELECT iProductID, COALESCE(fQty, 0) FROM tblPurDetl
+            UNION ALL
+            SELECT iProductID, 1.0 FROM tblExchange
+            UNION ALL
+            SELECT pd.iProductID, COALESCE(pd.fQty, 0)
+            FROM tblPChlnDetl pd INNER JOIN tblPChlnHead ph ON pd.iChlnID = ph.iChlnID WHERE ph.iChlnType = 0
+            UNION ALL
+            SELECT pd.iProductID, 1.0
+            FROM tblPChlnDetl pd INNER JOIN tblPChlnHead ph ON pd.iChlnID = ph.iChlnID
+            INNER JOIN tblChassis ch ON ph.iChlnID = ch.iChlnInID AND pd.iProductID = ch.iProductID
+            WHERE ph.iChlnType = 1 AND ch.vChassisFrom = 'PC'
+            UNION ALL
+            SELECT iProductID, CASE WHEN iAdstType = 0 THEN COALESCE(fAdstQty, 0) ELSE -ABS(COALESCE(fAdstQty, 0)) END FROM tblAdstDetl
+            UNION ALL
+            SELECT iProductID, COALESCE(fQty, 0) FROM tblSaleReturnDetl
+            UNION ALL
+            SELECT iProductID, COALESCE(fQty, 0) FROM tblVSaleReturnDetl
+            UNION ALL
+            SELECT sd.iProductID, -COALESCE(sd.fQty, 0)
+            FROM tblSaleDetl sd INNER JOIN tblSaleHead sh ON sd.iSaleID = sh.iSaleID WHERE COALESCE(sh.bIsCancelled, 0) = 0
+            UNION ALL
+            SELECT sd.iProductID, -COALESCE(sd.fQty, 0)
+            FROM tblVSaleDetl sd INNER JOIN tblVSaleHead sh ON sd.iSaleID = sh.iSaleID WHERE COALESCE(sh.bIsCancelled, 0) = 0
+            UNION ALL
+            SELECT iProductID, -COALESCE(fQty, 0) FROM tblIssueDetl
+            UNION ALL
+            SELECT iProductID, -COALESCE(fQty, 0) FROM tblPurReturnDetl
+            UNION ALL
+            SELECT iProductID, -1.0 FROM tblVPurReturnDetl
+            UNION ALL
+            SELECT iProductID, -COALESCE(fBrkgQty, 0) FROM tblBrkgDetl
+            UNION ALL
+            SELECT iProductID, -COALESCE(fQty, 0) FROM tblExchangeAddOnRelation
+        ) mov
+        WHERE iProductID IS NOT NULL
+        GROUP BY iProductID
+        """
+    )
+    rows = ms_cur.fetchall()
+    turso.execute_batch([
+        ('DROP TABLE IF EXISTS "tblProductStockCache"', None),
+        ('CREATE TABLE "tblProductStockCache" ("iProductID" BIGINT PRIMARY KEY, "fQty" DOUBLE PRECISION NOT NULL DEFAULT 0)', None),
+    ])
+    if rows:
+        stmts: list[tuple[str, list[Any] | None]] = []
+        for start in range(0, len(rows), 150):
+            chunk = rows[start : start + 150]
+            ph = ", ".join("(?, ?)" for _ in chunk)
+            args = [val for r in chunk for val in (int(r[0]), float(r[1] or 0))]
+            stmts.append((f'INSERT INTO "tblProductStockCache" ("iProductID", "fQty") VALUES {ph}', args))
+        for s_start in range(0, len(stmts), 25):
+            turso.execute_batch([("BEGIN", None)] + stmts[s_start : s_start + 25] + [("COMMIT", None)])
+
+    turso.execute_batch([
+        ('DROP TABLE IF EXISTS "tblSyncMeta"', None),
+        ('CREATE TABLE "tblSyncMeta" ("vKey" VARCHAR(100) PRIMARY KEY, "vValue" VARCHAR(200))', None),
+        ('INSERT INTO "tblSyncMeta" ("vKey", "vValue") VALUES (?, ?)', ["last_synced_at", time.strftime("%Y-%m-%d %H:%M:%S")]),
+    ])
+    return len(rows)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sync AUTOWHEEL SQL Server data to cloud DB (SQLite, PostgreSQL, or Turso)")
     parser.add_argument("--server", default=os.getenv("MSSQL_SERVER", "DESKTOP-PB9ND0A"))
@@ -963,6 +1129,8 @@ def main() -> int:
     parser.add_argument("--target", default="turso" if (TURSO_DATABASE_URL and TURSO_AUTH_TOKEN) else DATABASE_URL, help="SQLAlchemy URL or 'turso'")
     parser.add_argument("--turso-url", default=TURSO_DATABASE_URL)
     parser.add_argument("--turso-token", default=TURSO_AUTH_TOKEN)
+    parser.add_argument("--year-id", type=int, default=0, help="Specific financial year ID to sync (0 = auto-detect current/latest)")
+    parser.add_argument("--all-years", action="store_true", help="Sync all historical financial years instead of current year only")
     parser.add_argument(
         "--stonemagic",
         default=os.getenv("STONEMAGIC_EXE", r"F:\bhupendra backup 111024\CURSOR SOFTWARES AUTOWHEEL\StoneMagic.exe"),
@@ -972,6 +1140,13 @@ def main() -> int:
     t0 = time.time()
     print(f"Connecting to SQL Server {args.server} / {args.database}...")
     ms_conn = open_mssql_connection(args.server, args.database, args.user, args.password)
+
+    active_year_id: int | None = None
+    if not args.all_years:
+        active_year_id = args.year_id if args.year_id > 0 else get_current_year_id(ms_conn)
+        print(f"Sync Scope: Current Financial Year Only (iYearID = {active_year_id})")
+    else:
+        print("Sync Scope: ALL Financial Years")
 
     if args.target == "turso" or str(args.target).startswith("libsql://"):
         t_url = args.turso_url if args.target == "turso" else args.target
@@ -984,10 +1159,18 @@ def main() -> int:
         print(f"  [ok] tblLogin: {login_count} rows (passwords securely re-hashed with PBKDF2-SHA256)")
 
         for table_name, (cols, date_cols, idx_specs) in TABLE_SPECS.items():
-            cnt = sync_table_turso(ms_conn, turso, table_name, cols, date_cols, idx_specs)
+            if active_year_id and table_name == "tblAcOpen":
+                cnt = sync_carried_forward_ac_open_turso(ms_conn, turso, active_year_id)
+                print(f"  [ok] tblAcOpen (carried-forward to FY {active_year_id}): {cnt} rows", flush=True)
+                continue
+            where_clause = get_year_where_clause(table_name, active_year_id)
+            cnt = sync_table_turso(ms_conn, turso, table_name, cols, date_cols, idx_specs, where_clause=where_clause)
             print(f"  [ok] {table_name}: {cnt} rows", flush=True)
 
-        stock_cnt = rebuild_stock_cache_turso(turso)
+        if active_year_id:
+            stock_cnt = rebuild_stock_cache_from_mssql_turso(ms_conn, turso)
+        else:
+            stock_cnt = rebuild_stock_cache_turso(turso)
         print(f"  [ok] tblProductStockCache: {stock_cnt} products")
     else:
         target_engine = create_db_engine(args.target)
