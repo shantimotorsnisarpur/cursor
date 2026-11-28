@@ -324,3 +324,193 @@ def get_voucher_detail(
     for ln in lines:
         ln["dr_cr"] = "Dr" if ln.get("iAmntType") == 2 else "Cr"
     return {"head": head, "lines": lines}
+
+
+@router.get("/daybook")
+def get_daybook(
+    date: str = Query(""),
+    scope: str = Query("all"),  # all | cash | bank | receipts | payments | journal
+    user: dict[str, Any] = Depends(require_form_access(43, 103, 135)),
+) -> dict[str, Any]:
+    params: dict[str, Any] = {"cid": COMPANY_ID}
+
+    # If no date supplied, find latest date with vouchers
+    target_date = date.strip()
+    if not target_date:
+        latest = fetch_scalar(
+            'SELECT MAX("vVchrDateIso") FROM "tblVchrHead" WHERE "iCompID" = :cid',
+            params,
+        )
+        target_date = str(latest or "2026-11-28")
+
+    params["dt"] = target_date
+
+    # Prev and Next transaction dates
+    prev_date = fetch_scalar(
+        'SELECT MAX("vVchrDateIso") FROM "tblVchrHead" WHERE "vVchrDateIso" < :dt AND "iCompID" = :cid',
+        params,
+    )
+    next_date = fetch_scalar(
+        'SELECT MIN("vVchrDateIso") FROM "tblVchrHead" WHERE "vVchrDateIso" > :dt AND "iCompID" = :cid',
+        params,
+    )
+
+    # Opening Cash & Bank (prior to target_date)
+    # Cash: subhead 5; Bank: subhead 22, 26
+    cash_open = fetch_scalar(
+        """
+        SELECT COALESCE(SUM(CASE WHEN o."iOpenType"=2 THEN o."fOpenBal" ELSE -o."fOpenBal" END), 0)
+        FROM "tblAcOpen" o
+        JOIN "tblLedgerMast" l ON o."iLedgerID" = l."iLedgerID"
+        WHERE o."iCompID" = :cid AND l."iAcSubHeadID" = 5
+        """,
+        params,
+        default=0.0,
+    ) or 0.0
+
+    cash_tx_prior = fetch_scalar(
+        """
+        SELECT COALESCE(SUM(CASE WHEN vd."iAmntType"=2 THEN vd."fAmnt" ELSE -vd."fAmnt" END), 0)
+        FROM "tblVchrDetl" vd
+        JOIN "tblVchrHead" vh ON vd."iVchrID" = vh."iVchrID"
+        JOIN "tblLedgerMast" l ON vd."iLedgerID" = l."iLedgerID"
+        WHERE vh."iCompID" = :cid AND vh."vVchrDateIso" < :dt AND l."iAcSubHeadID" = 5
+        """,
+        params,
+        default=0.0,
+    ) or 0.0
+    opening_cash = round(float(cash_open) + float(cash_tx_prior), 2)
+
+    bank_open = fetch_scalar(
+        """
+        SELECT COALESCE(SUM(CASE WHEN o."iOpenType"=2 THEN o."fOpenBal" ELSE -o."fOpenBal" END), 0)
+        FROM "tblAcOpen" o
+        JOIN "tblLedgerMast" l ON o."iLedgerID" = l."iLedgerID"
+        WHERE o."iCompID" = :cid AND l."iAcSubHeadID" IN (22, 26)
+        """,
+        params,
+        default=0.0,
+    ) or 0.0
+
+    bank_tx_prior = fetch_scalar(
+        """
+        SELECT COALESCE(SUM(CASE WHEN vd."iAmntType"=2 THEN vd."fAmnt" ELSE -vd."fAmnt" END), 0)
+        FROM "tblVchrDetl" vd
+        JOIN "tblVchrHead" vh ON vd."iVchrID" = vh."iVchrID"
+        JOIN "tblLedgerMast" l ON vd."iLedgerID" = l."iLedgerID"
+        WHERE vh."iCompID" = :cid AND vh."vVchrDateIso" < :dt AND l."iAcSubHeadID" IN (22, 26)
+        """,
+        params,
+        default=0.0,
+    ) or 0.0
+    opening_bank = round(float(bank_open) + float(bank_tx_prior), 2)
+
+    # Vouchers for this date
+    vchr_rows = fetch_all(
+        """
+        SELECT vh."iVchrID", vh."vVchrNo", vh."vVchrDate", vh."vVchrDateIso", vh."iVchrType",
+               vh."vVchrFrom", vh."vBillNo", vh."vRemarks",
+               vd."iLedgerID", vd."iAmntType", vd."fAmnt",
+               vd."vInstNo" AS vChequeNo, vd."vNarration", lm."vAcName", lm."vAcCode", lm."iAcSubHeadID"
+        FROM "tblVchrHead" vh
+        JOIN "tblVchrDetl" vd ON vh."iVchrID" = vd."iVchrID"
+        LEFT JOIN "tblLedgerMast" lm ON vd."iLedgerID" = lm."iLedgerID"
+        WHERE vh."vVchrDateIso" = :dt AND vh."iCompID" = :cid
+        ORDER BY vh."iVchrID" ASC, vd."iAmntType" DESC
+        """,
+        params,
+    )
+
+    # Group by Voucher ID
+    vouchers_map: dict[int, dict[str, Any]] = {}
+    day_cash_in = 0.0
+    day_cash_out = 0.0
+    day_bank_in = 0.0
+    day_bank_out = 0.0
+    total_debit = 0.0
+    total_credit = 0.0
+
+    for r in vchr_rows:
+        vid = r["iVchrID"]
+        if vid not in vouchers_map:
+            vouchers_map[vid] = {
+                "voucher_id": vid,
+                "voucher_no": r.get("vVchrNo"),
+                "date": r.get("vVchrDateIso"),
+                "voucher_type": r.get("iVchrType"),
+                "voucher_type_label": VCHR_TYPE_LABELS.get(r.get("iVchrType"), "Voucher"),
+                "voucher_from": r.get("vVchrFrom"),
+                "voucher_from_label": VCHR_FROM_LABELS.get((r.get("vVchrFrom") or "").strip(), r.get("vVchrFrom") or "Voucher"),
+                "bill_no": r.get("vBillNo"),
+                "remarks": r.get("vRemarks"),
+                "debit_lines": [],
+                "credit_lines": [],
+                "amount": 0.0,
+            }
+
+        v = vouchers_map[vid]
+        amnt = float(r.get("fAmnt") or 0)
+        subhead = r.get("iAcSubHeadID")
+        line = {
+            "ledger_id": r.get("iLedgerID"),
+            "ledger_name": r.get("vAcName"),
+            "amount": amnt,
+            "cheque_no": r.get("vChequeNo"),
+            "narration": r.get("vNarration"),
+            "subhead_id": subhead,
+        }
+
+        if r.get("iAmntType") == 2:  # Debit
+            v["debit_lines"].append(line)
+            total_debit += amnt
+            if subhead == 5:
+                day_cash_in += amnt
+            elif subhead in (22, 26):
+                day_bank_in += amnt
+        else:  # Credit
+            v["credit_lines"].append(line)
+            total_credit += amnt
+            if subhead == 5:
+                day_cash_out += amnt
+            elif subhead in (22, 26):
+                day_bank_out += amnt
+
+        v["amount"] = max(
+            sum(l["amount"] for l in v["debit_lines"]),
+            sum(l["amount"] for l in v["credit_lines"]),
+        )
+
+    vouchers_list = list(vouchers_map.values())
+
+    # Scope filtering
+    if scope == "cash":
+        vouchers_list = [v for v in vouchers_list if any(l.get("subhead_id") == 5 for l in v["debit_lines"] + v["credit_lines"])]
+    elif scope == "bank":
+        vouchers_list = [v for v in vouchers_list if any(l.get("subhead_id") in (22, 26) for l in v["debit_lines"] + v["credit_lines"])]
+    elif scope == "receipts":
+        vouchers_list = [v for v in vouchers_list if v["voucher_type"] == 1]
+    elif scope == "payments":
+        vouchers_list = [v for v in vouchers_list if v["voucher_type"] == 0]
+    elif scope == "journal":
+        vouchers_list = [v for v in vouchers_list if v["voucher_type"] in (2, 3, 4, 5)]
+
+    closing_cash = round(opening_cash + day_cash_in - day_cash_out, 2)
+    closing_bank = round(opening_bank + day_bank_in - day_bank_out, 2)
+
+    return {
+        "date": target_date,
+        "prev_date": prev_date,
+        "next_date": next_date,
+        "opening_cash": opening_cash,
+        "opening_bank": opening_bank,
+        "day_cash_in": round(day_cash_in, 2),
+        "day_cash_out": round(day_cash_out, 2),
+        "day_bank_in": round(day_bank_in, 2),
+        "day_bank_out": round(day_bank_out, 2),
+        "closing_cash": closing_cash,
+        "closing_bank": closing_bank,
+        "total_debit": round(total_debit, 2),
+        "total_credit": round(total_credit, 2),
+        "vouchers_count": len(vouchers_list),
+        "vouchers": vouchers_list,
+    }

@@ -4,57 +4,38 @@ const state = {
   finYears: [],
   yearId: 8,
   lastSyncedAt: null,
-  route: "dashboard",
+  route: "parts-sales",
   routeParams: {},
 };
 
 const NAV_GROUPS = [
   {
-    label: "Overview",
+    label: "Parts & Billing",
     items: [
-      { id: "dashboard", title: "Dashboard", formIds: [] },
+      { id: "parts-sales", title: "Parts Sale Invoices", formIds: [38, 39, 115, 116] },
+      { id: "parts-stock", title: "Parts Stock Management", formIds: [2, 108, 109, 110, 148, 169] },
+      { id: "parts-catalog", title: "Product Master", formIds: [2, 108, 109, 110, 148, 169] },
+      { id: "parts-purchases", title: "Parts Purchases", formIds: [45, 46, 118, 119] },
     ],
   },
   {
-    label: "Showroom",
+    label: "Day Book & Accounts",
     items: [
-      { id: "showroom-sales", title: "Vehicle Sales", formIds: [42, 117, 186] },
-      { id: "showroom-chassis", title: "Chassis Stock", formIds: [12, 113, 143, 146, 147] },
-      { id: "showroom-enquiries", title: "Enquiries", formIds: [49, 50, 136, 137] },
-      { id: "showroom-quotations", title: "Quotations", formIds: [40] },
-    ],
-  },
-  {
-    label: "Workshop",
-    items: [
-      { id: "workshop-jobs", title: "Job Cards", formIds: [36, 133, 158] },
-      { id: "workshop-estimates", title: "Estimates", formIds: [35] },
-      { id: "workshop-history", title: "Vehicle History", formIds: [112, 36, 133] },
-    ],
-  },
-  {
-    label: "Parts & Stock",
-    items: [
-      { id: "parts-catalog", title: "Parts & Stock", formIds: [2, 108, 109, 110, 148, 169] },
-      { id: "parts-sales", title: "Parts & Job Bills", formIds: [38, 39, 115, 116] },
-      { id: "parts-purchases", title: "Purchases", formIds: [45, 46, 118, 119] },
-    ],
-  },
-  {
-    label: "Accounts",
-    items: [
-      { id: "accounts-ledgers", title: "Ledgers & Books", formIds: [7, 76, 101, 102] },
-      { id: "accounts-vouchers", title: "Day Book / Vouchers", formIds: [43, 103, 135] },
+      { id: "accounts-daybook", title: "Day Book", formIds: [43, 103, 135] },
+      { id: "accounts-ledgers", title: "Customer & Party Books", formIds: [7, 76, 101, 102] },
+      { id: "accounts-vouchers", title: "All Vouchers Register", formIds: [43, 103, 135] },
       { id: "reports-outstanding", title: "Party Outstanding", formIds: [76, 102] },
     ],
   },
   {
-    label: "Reports & Map",
+    label: "Showroom & Workshop",
     items: [
+      { id: "dashboard", title: "Executive Dashboard", formIds: [] },
+      { id: "showroom-sales", title: "Vehicle Sales", formIds: [42, 117, 186] },
+      { id: "showroom-chassis", title: "Chassis Stock", formIds: [12, 113, 143, 146, 147] },
+      { id: "workshop-jobs", title: "Job Cards", formIds: [36, 133, 158] },
+      { id: "workshop-history", title: "Vehicle History", formIds: [112, 36, 133] },
       { id: "reports-gst", title: "GST & GSTR-1", formIds: [120, 122, 124, 128, 129, 130, 131, 132] },
-      { id: "reports-job-register", title: "Job Register", formIds: [133] },
-      { id: "reports-trial-balance", title: "Trial Balance", formIds: [104, 105, 106, 107] },
-      { id: "reports-modules", title: "All 174 Modules", formIds: [] },
     ],
   },
 ];
@@ -198,14 +179,20 @@ async function renderCurrentRoute() {
       case "workshop-history":
         await renderVehicleHistory(main, state.routeParams.q || "");
         break;
+      case "parts-sales":
+        await renderPartsSales(main, 1, state.routeParams.form_type ?? "0", state.routeParams.q || "");
+        break;
+      case "parts-stock":
+        await renderPartsStock(main, 1, state.routeParams.filter || "in_stock", state.routeParams.cat_id || "", state.routeParams.q || "");
+        break;
       case "parts-catalog":
         await renderProducts(main);
         break;
-      case "parts-sales":
-        await renderPartsSales(main);
-        break;
       case "parts-purchases":
         await renderPurchases(main);
+        break;
+      case "accounts-daybook":
+        await renderDayBook(main, state.routeParams.date || "", state.routeParams.scope || "all");
         break;
       case "accounts-ledgers":
         await renderLedgers(main);
@@ -731,7 +718,7 @@ async function renderProducts(container, page = 1, q = "", catId = "", stockFilt
     api(`/api/parts/products?${new URLSearchParams({ page, page_size: 50, q, category_id: catId, stock_filter: stockFilter })}`),
   ]);
   container.innerHTML = `
-    <div class="page-header"><div><h2>Parts Catalog &amp; Live Stock</h2><p>${fmtInt(data.total)} items</p></div></div>
+    <div class="page-header"><div><h2>Product Master &amp; Catalog</h2><p>${fmtInt(data.total)} parts in catalog (click any part code for Stock Movement Ledger)</p></div></div>
     <div class="card"><div class="card-body">
       <div class="toolbar">
         <input type="search" id="pr-q" value="${esc(q)}" placeholder="Part Code, Part Name, HSN, Rack No..." />
@@ -744,19 +731,21 @@ async function renderProducts(container, page = 1, q = "", catId = "", stockFilt
         <button class="btn btn-primary btn-sm" id="pr-btn">Filter</button>
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Code</th><th>Product Name</th><th>Category</th><th>HSN</th><th>Rack</th><th class="num">MRP</th><th class="num">Sale Rate</th><th class="num">GST %</th><th class="num">Stock</th></tr></thead>
+        <thead><tr><th>Part Code</th><th>Product Description</th><th>Category</th><th>HSN</th><th>Rack</th><th class="num">MRP</th><th class="num">Sale Rate</th><th class="num">Pur Cost</th><th class="num">GST %</th><th class="num">Current Stock</th><th>Action</th></tr></thead>
         <tbody>${data.items.map((p) => {
           const stk = Number(p.current_stock || 0);
           return `<tr>
-            <td><code>${esc(p.vProductCode)}</code></td>
+            <td><code style="font-weight:700;color:var(--accent);cursor:pointer" onclick="openProductCardModal(${p.iProductID})">${esc(p.vProductCode)}</code></td>
             <td><strong>${esc(p.vProductName)}</strong></td>
             <td>${esc(p.vCategoryName || "")}</td>
             <td>${esc(p.vHSNCode || "")}</td>
-            <td>${esc(p.vRackNo || "-")}</td>
+            <td><span class="badge badge-slate">${esc(p.vRackNo || "-")}</span></td>
             <td class="num">₹${fmtMoney(p.fMRP)}</td>
             <td class="num">₹${fmtMoney(p.fSaleRate)}</td>
+            <td class="num">₹${fmtMoney(p.fPurRate)}</td>
             <td class="num">${Number(p.fIGST || 0)}%</td>
             <td class="num"><span class="badge ${stk > 0 ? "badge-green" : "badge-slate"}">${stk}</span></td>
+            <td><button class="btn btn-secondary btn-sm" onclick="openProductCardModal(${p.iProductID})">Stock Card</button></td>
           </tr>`;
         }).join("")}</tbody>
       </table></div>
@@ -769,39 +758,206 @@ async function renderProducts(container, page = 1, q = "", catId = "", stockFilt
   bindPagination(container, "pr-page", run);
 }
 
-async function renderPartsSales(container, page = 1, formType = "", q = "") {
-  const qs = new URLSearchParams({ year_id: state.yearId, page, page_size: 50, q });
+/* ---------- Parts Stock Management & Inventory Valuation ---------- */
+async function renderPartsStock(container, page = 1, filter = "in_stock", catId = "", q = "") {
+  container.innerHTML = `<div class="loading-state">Loading Parts Stock &amp; Valuation...</div>`;
+  const [summary, catsData, stockData] = await Promise.all([
+    api("/api/parts/stock-summary"),
+    api("/api/parts/categories"),
+    api(`/api/parts/products?page=${page}&page_size=50&stock_filter=${filter}&category_id=${catId}&q=${encodeURIComponent(q)}`),
+  ]);
+
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <h2>Parts Stock Management &amp; Inventory Valuation</h2>
+        <p>Live inventory stock cache calculated from purchase inwards, sales outwards, and store adjustments</p>
+      </div>
+    </div>
+
+    <div class="stock-kpi-grid">
+      <div class="stock-kpi-card highlight">
+        <div class="stock-kpi-lbl">Total Stock Valuation (At Cost)</div>
+        <div class="stock-kpi-val">₹${fmtMoney(summary.valuation_cost)}</div>
+        <div class="stock-kpi-sub">Purchase Cost Valuation</div>
+      </div>
+      <div class="stock-kpi-card accent">
+        <div class="stock-kpi-lbl">Valuation At MRP</div>
+        <div class="stock-kpi-val">₹${fmtMoney(summary.valuation_mrp)}</div>
+        <div class="stock-kpi-sub">Retail Selling Potential</div>
+      </div>
+      <div class="stock-kpi-card success">
+        <div class="stock-kpi-lbl">In-Stock SKUs</div>
+        <div class="stock-kpi-val">${fmtInt(summary.in_stock_skus)}</div>
+        <div class="stock-kpi-sub">${fmtMoney(summary.total_positive_qty)} total units on hand</div>
+      </div>
+      <div class="stock-kpi-card warning">
+        <div class="stock-kpi-lbl">Catalog Items</div>
+        <div class="stock-kpi-val">${fmtInt(summary.total_skus)}</div>
+        <div class="stock-kpi-sub">${fmtInt(summary.low_stock_count)} below reorder level</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <div class="toolbar">
+          <select id="stk-filter">
+            <option value="in_stock" ${filter === "in_stock" ? "selected" : ""}>In Stock Only (&gt; 0)</option>
+            <option value="all" ${filter === "all" ? "selected" : ""}>All Catalog Items</option>
+            <option value="zero_or_low" ${filter === "zero_or_low" ? "selected" : ""}>Low Stock / Reorder Alert</option>
+          </select>
+          <select id="stk-cat">
+            <option value="">All Categories</option>
+            ${catsData.categories.map((c) => `<option value="${c.iCategoryID}" ${String(c.iCategoryID) === String(catId) ? "selected" : ""}>${esc(c.vCategoryName)}</option>`).join("")}
+          </select>
+          <input type="search" id="stk-q" value="${esc(q)}" placeholder="Part No, Description, HSN, Rack..." />
+          <button class="btn btn-primary btn-sm" id="stk-btn">Filter Stock</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Part No</th>
+                <th>Part Description</th>
+                <th>Category</th>
+                <th>Rack / Bin</th>
+                <th class="num">Current Stock</th>
+                <th class="num">Reorder</th>
+                <th class="num">Pur Rate</th>
+                <th class="num">MRP</th>
+                <th class="num">Stock Value (Cost)</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${stockData.items.map((p) => {
+                const stk = Number(p.current_stock || 0);
+                const cost = Number(p.fPurRate || 0);
+                const val = stk > 0 ? stk * cost : 0;
+                const badge = stk > (p.iReOrdLevel || 0) ? "badge-green" : stk > 0 ? "badge-amber" : "badge-slate";
+                return `<tr>
+                  <td><code style="font-weight:700;color:var(--accent);cursor:pointer" onclick="openProductCardModal(${p.iProductID})">${esc(p.vProductCode)}</code></td>
+                  <td><strong>${esc(p.vProductName)}</strong></td>
+                  <td>${esc(p.vCategoryName || "-")}</td>
+                  <td><span class="badge badge-slate">${esc(p.vRackNo || "-")}</span></td>
+                  <td class="num"><span class="badge ${badge}">${stk} ${esc(p.vUOMCode || "NOS")}</span></td>
+                  <td class="num">${p.iReOrdLevel || "-"}</td>
+                  <td class="num">₹${fmtMoney(p.fPurRate)}</td>
+                  <td class="num">₹${fmtMoney(p.fMRP)}</td>
+                  <td class="num"><strong>₹${fmtMoney(val)}</strong></td>
+                  <td><button class="btn btn-secondary btn-sm" onclick="openProductCardModal(${p.iProductID})">Stock Card</button></td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      ${renderPaginationHtml(stockData.page, stockData.page_size, stockData.total, "stk-page")}
+    </div>
+  `;
+
+  const run = (p = 1) => renderPartsStock(container, p, document.getElementById("stk-filter").value, document.getElementById("stk-cat").value, document.getElementById("stk-q").value);
+  document.getElementById("stk-btn").onclick = () => run(1);
+  document.getElementById("stk-filter").onchange = () => run(1);
+  document.getElementById("stk-cat").onchange = () => run(1);
+  document.getElementById("stk-q").addEventListener("keydown", (e) => e.key === "Enter" && run(1));
+  bindPagination(container, "stk-page", run);
+}
+
+window.openProductCardModal = async function (productId) {
+  const d = await api(`/api/parts/products/${productId}/card`);
+  const p = d.product;
+  const html = `
+    <div class="invoice-box">
+      <div class="invoice-head">
+        <div>
+          <h3 style="margin:0">${esc(p.vProductName)}</h3>
+          <div style="font-size:13px;color:var(--muted)">Part Code: <strong>${esc(p.vProductCode)}</strong> • HSN: <strong>${esc(p.vHSNCode || "-")}</strong> • Category: ${esc(p.vCategoryName || "-")}</div>
+        </div>
+        <div style="text-align:right">
+          <div style="font-size:12px;color:var(--muted)">Current Physical Stock</div>
+          <div style="font-size:24px;font-weight:800;color:var(--primary)">${d.current_stock} <small style="font-size:14px;color:var(--text)">${esc(p.vUOMCode || "NOS")}</small></div>
+          <div style="font-size:12px">Rack: <strong>${esc(p.vRackNo || "Not Assigned")}</strong></div>
+        </div>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-item"><strong>Pricing &amp; Rates</strong>MRP: ₹${fmtMoney(p.fMRP)} • Sale Rate: ₹${fmtMoney(p.fSaleRate)} • Pur Cost: ₹${fmtMoney(p.fPurRate)}</div>
+        <div class="kv-item"><strong>Tax &amp; Reorder</strong>GST: ${Number(p.fIGST || (p.fSGST || 0) + (p.fCGST || 0))}% • Reorder Level: ${p.iReOrdLevel || 0}</div>
+      </div>
+      <h4 style="margin:16px 0 8px">Stock Movement Ledger (Inwards, Outwards &amp; Adjustments)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Voucher / Ref No</th>
+              <th>Type</th>
+              <th>Party / Details</th>
+              <th class="num">Inward</th>
+              <th class="num">Outward</th>
+              <th class="num">Rate</th>
+              <th class="num">Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${d.movements.length ? d.movements.map((m) => {
+              const typeBadge = m.tx_type === "Purchase" ? "badge-green" : m.tx_type === "Parts Sale" ? "badge-blue" : m.tx_type === "Job Bill" ? "badge-purple" : "badge-amber";
+              return `<tr>
+                <td>${esc(m.date)}</td>
+                <td><strong>${esc(m.ref_no)}</strong></td>
+                <td><span class="badge ${typeBadge}">${esc(m.tx_type)}</span></td>
+                <td>${esc(m.party_name || "-")}</td>
+                <td class="num">${m.qty_in > 0 ? `<strong>+${m.qty_in}</strong>` : "-"}</td>
+                <td class="num">${m.qty_out > 0 ? `<span style="color:var(--primary)">-${m.qty_out}</span>` : "-"}</td>
+                <td class="num">₹${fmtMoney(m.rate)}</td>
+                <td class="num"><strong>${m.running_stock}</strong></td>
+              </tr>`;
+            }).join("") : '<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--muted)">No movement history recorded yet for this product.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+  openModal(`Part Stock Card — ${p.vProductCode}`, html, true);
+};
+
+/* ---------- Parts Sale Invoices ---------- */
+async function renderPartsSales(container, page = 1, formType = "0", q = "", df = "", dt = "") {
+  const qs = new URLSearchParams({ year_id: state.yearId, page, page_size: 50, q, date_from: df, date_to: dt });
   if (formType !== "") qs.set("form_type", formType);
   const data = await api(`/api/parts/sales?${qs}`);
   container.innerHTML = `
     <div class="page-header">
-      <div><h2>Parts Sales &amp; Job Bills</h2><p>${fmtInt(data.total)} invoices • Net ₹${fmtMoney(data.summary.net_total)} • GST ₹${fmtMoney(data.summary.tax_total)}</p></div>
+      <div><h2>Parts Sale Invoices &amp; Job Bills</h2><p>${fmtInt(data.total)} invoices found • Total Net: <strong>₹${fmtMoney(data.summary.net_total)}</strong> • Total GST: <strong>₹${fmtMoney(data.summary.tax_total)}</strong></p></div>
     </div>
     <div class="card"><div class="card-body">
       <div class="toolbar">
         <select id="ps-ft">
-          <option value="" ${formType === "" ? "selected" : ""}>All Bills (Parts + Job)</option>
-          <option value="0" ${formType === "0" ? "selected" : ""}>Parts Counter Sales</option>
-          <option value="1" ${formType === "1" ? "selected" : ""}>Workshop Job Bills</option>
+          <option value="0" ${formType === "0" ? "selected" : ""}>Parts Counter Sales Only</option>
+          <option value="" ${formType === "" ? "selected" : ""}>All Invoices (Parts + Job Bills)</option>
+          <option value="1" ${formType === "1" ? "selected" : ""}>Workshop Job Bills Only</option>
         </select>
-        <input type="search" id="ps-q" value="${esc(q)}" placeholder="Bill No, Customer, Mobile, Regn, Chassis..." />
-        <button class="btn btn-primary btn-sm" id="ps-btn">Filter</button>
+        <input type="search" id="ps-q" value="${esc(q)}" placeholder="Search Bill No, Customer, Mobile, Part No..." />
+        <input type="date" id="ps-df" value="${esc(df)}" title="From Date" />
+        <input type="date" id="ps-dt" value="${esc(dt)}" title="To Date" />
+        <button class="btn btn-primary btn-sm" id="ps-btn">Filter Invoices</button>
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Bill No</th><th>Type</th><th>Date</th><th>Customer</th><th>Regn / Chassis</th><th class="num">Taxable</th><th class="num">GST</th><th class="num">Net Amount</th></tr></thead>
+        <thead><tr><th>Invoice No</th><th>Type</th><th>Bill Date</th><th>Customer / Party</th><th>Contact</th><th class="num">Taxable</th><th class="num">GST</th><th class="num">Net Amount</th><th>Action</th></tr></thead>
         <tbody>${data.items.map((s) => `<tr class="clickable" onclick="openPartsSaleModal(${s.iSaleID})">
           <td><strong>${esc(s.bill_no_full)}</strong></td>
           <td><span class="badge ${s.iFormType === 1 ? "badge-blue" : "badge-slate"}">${esc(s.bill_kind)}</span></td>
           <td>${esc(s.vSaleDate)}</td>
-          <td>${esc(s.customer_display)}<br><small style="color:var(--muted)">${esc(s.mobile || "")}</small></td>
-          <td>${esc(s.vRegnNo || "")} <small>${esc(s.vChassisNo || "")}</small></td>
+          <td><strong>${esc(s.customer_display)}</strong>${s.vRegnNo ? `<br><small style="color:var(--muted)">Regn: ${esc(s.vRegnNo)}</small>` : ""}</td>
+          <td>${esc(s.mobile || "-")}</td>
           <td class="num">₹${fmtMoney(s.fGrossAmnt)}</td>
           <td class="num">₹${fmtMoney((s.fTSGSTAmnt || 0) + (s.fTCGSTAmnt || 0) + (s.fTIGSTAmnt || 0))}</td>
-          <td class="num"><strong>₹${fmtMoney(s.fNetAmnt)}</strong></td>
+          <td class="num"><strong style="font-size:14px">₹${fmtMoney(s.fNetAmnt)}</strong></td>
+          <td><button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();openPartsSaleModal(${s.iSaleID})">View Tax Invoice</button></td>
         </tr>`).join("")}</tbody>
       </table></div>
     </div>${renderPaginationHtml(data.page, data.page_size, data.total, "ps-page")}</div>`;
-  const run = (p = 1) => renderPartsSales(container, p, document.getElementById("ps-ft").value, document.getElementById("ps-q").value);
+  const run = (p = 1) => renderPartsSales(container, p, document.getElementById("ps-ft").value, document.getElementById("ps-q").value, document.getElementById("ps-df").value, document.getElementById("ps-dt").value);
   document.getElementById("ps-btn").onclick = () => run(1);
   document.getElementById("ps-ft").onchange = () => run(1);
   document.getElementById("ps-q").addEventListener("keydown", (e) => e.key === "Enter" && run(1));
@@ -943,6 +1099,117 @@ window.openLedgerModal = async function (ledgerId) {
     </div>`;
   openModal(`Account Book — ${d.ledger.vAcName}`, html, true);
 };
+
+/* ---------- Day Book ---------- */
+async function renderDayBook(container, targetDate = "", scope = "all") {
+  container.innerHTML = `<div class="loading-state">Loading Day Book...</div>`;
+  const qs = new URLSearchParams();
+  if (targetDate) qs.set("date", targetDate);
+  if (scope) qs.set("scope", scope);
+  const data = await api(`/api/accounts/daybook?${qs}`);
+
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <h2>Day Book (Daily Cash &amp; Bank Register)</h2>
+        <p>Vouchers, receipts, payments and cash/bank balance movement for <strong>${esc(data.date)}</strong></p>
+      </div>
+      <div class="date-nav-bar">
+        ${data.prev_date ? `<button class="btn btn-secondary btn-sm" id="db-prev" data-date="${esc(data.prev_date)}">&larr; ${esc(data.prev_date)}</button>` : ""}
+        <input type="date" id="db-date-input" value="${esc(data.date)}" />
+        <button class="btn btn-primary btn-sm" id="db-go-date">Go</button>
+        ${data.next_date ? `<button class="btn btn-secondary btn-sm" id="db-next" data-date="${esc(data.next_date)}">${esc(data.next_date)} &rarr;</button>` : ""}
+        <button class="btn btn-ghost btn-sm" id="db-today">Latest</button>
+      </div>
+    </div>
+
+    <div class="daybook-balance-grid">
+      <div class="daybook-card">
+        <div class="daybook-card-title">Opening Cash In Hand</div>
+        <div class="daybook-card-main">₹${fmtMoney(data.opening_cash)}</div>
+        <div class="daybook-card-sub">Inflow: +₹${fmtMoney(data.day_cash_in)} • Outflow: -₹${fmtMoney(data.day_cash_out)}</div>
+      </div>
+      <div class="daybook-card" style="border-left: 4px solid var(--success)">
+        <div class="daybook-card-title">Closing Cash In Hand</div>
+        <div class="daybook-card-main" style="color:var(--success)">₹${fmtMoney(data.closing_cash)}</div>
+        <div class="daybook-card-sub">Net Cash Movement: ₹${fmtMoney(data.closing_cash - data.opening_cash)}</div>
+      </div>
+      <div class="daybook-card">
+        <div class="daybook-card-title">Opening Bank Balance</div>
+        <div class="daybook-card-main">₹${fmtMoney(data.opening_bank)}</div>
+        <div class="daybook-card-sub">Inflow: +₹${fmtMoney(data.day_bank_in)} • Outflow: -₹${fmtMoney(data.day_bank_out)}</div>
+      </div>
+      <div class="daybook-card" style="border-left: 4px solid var(--accent)">
+        <div class="daybook-card-title">Closing Bank Balance</div>
+        <div class="daybook-card-main" style="color:var(--accent)">₹${fmtMoney(data.closing_bank)}</div>
+        <div class="daybook-card-sub">Net Bank Movement: ₹${fmtMoney(data.closing_bank - data.opening_bank)}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+        <div class="toolbar">
+          <select id="db-scope">
+            <option value="all" ${scope === "all" ? "selected" : ""}>All Vouchers (${data.vouchers_count})</option>
+            <option value="cash" ${scope === "cash" ? "selected" : ""}>Cash Transactions Only</option>
+            <option value="bank" ${scope === "bank" ? "selected" : ""}>Bank Transactions Only</option>
+            <option value="receipts" ${scope === "receipts" ? "selected" : ""}>Receipts (Cr)</option>
+            <option value="payments" ${scope === "payments" ? "selected" : ""}>Payments (Dr)</option>
+            <option value="journal" ${scope === "journal" ? "selected" : ""}>Journal / Contra Only</option>
+          </select>
+          <div style="margin-left:auto;font-weight:700">
+            Total Debit: ₹${fmtMoney(data.total_debit)} • Total Credit: ₹${fmtMoney(data.total_credit)}
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Voucher No</th>
+                <th>Type</th>
+                <th>Source</th>
+                <th>Debit (Dr) Particulars</th>
+                <th>Credit (Cr) Particulars</th>
+                <th>Narration / Remarks</th>
+                <th class="num">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${data.vouchers.length ? data.vouchers.map((v) => {
+                const typeCls = v.voucher_type === 1 ? "badge-green" : v.voucher_type === 0 ? "badge-amber" : "badge-slate";
+                const drHtml = v.debit_lines.map((l) => `<div><strong>${esc(l.ledger_name)}</strong> <small style="color:var(--muted)">(₹${fmtMoney(l.amount)})</small></div>`).join("");
+                const crHtml = v.credit_lines.map((l) => `<div><strong>${esc(l.ledger_name)}</strong> <small style="color:var(--muted)">(₹${fmtMoney(l.amount)})</small></div>`).join("");
+                return `<tr class="clickable" onclick="openVoucherModal(${v.voucher_id})">
+                  <td><strong>${esc(v.voucher_no)}</strong></td>
+                  <td><span class="badge ${typeCls}">${esc(v.voucher_type_label)}</span></td>
+                  <td><span class="badge badge-slate">${esc(v.voucher_from_label)}</span></td>
+                  <td>${drHtml || "-"}</td>
+                  <td>${crHtml || "-"}</td>
+                  <td>${esc(v.remarks || "")}</td>
+                  <td class="num"><strong>₹${fmtMoney(v.amount)}</strong></td>
+                </tr>`;
+              }).join("") : '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted)">No transactions recorded on this day.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (document.getElementById("db-prev")) {
+    document.getElementById("db-prev").onclick = (e) => renderDayBook(container, e.currentTarget.dataset.date, scope);
+  }
+  if (document.getElementById("db-next")) {
+    document.getElementById("db-next").onclick = (e) => renderDayBook(container, e.currentTarget.dataset.date, scope);
+  }
+  document.getElementById("db-go-date").onclick = () => {
+    const val = document.getElementById("db-date-input").value;
+    if (val) renderDayBook(container, val, scope);
+  };
+  document.getElementById("db-today").onclick = () => renderDayBook(container, "", scope);
+  document.getElementById("db-scope").onchange = (e) => renderDayBook(container, data.date, e.target.value);
+}
 
 async function renderVouchers(container, page = 1, vchrType = "", q = "") {
   const qs = new URLSearchParams({ year_id: state.yearId, page, page_size: 50, q });
@@ -1187,7 +1454,7 @@ async function bootstrapApp() {
   };
 
   showApp();
-  navigate("dashboard");
+  navigate("parts-sales");
 }
 
 document.getElementById("login-form").addEventListener("submit", async (e) => {

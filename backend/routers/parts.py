@@ -107,7 +107,8 @@ def list_parts_sales(
         params["q"] = f"%{q.strip()}%"
         clauses.append(
             '(s."vSaleNo" LIKE :q OR l."vAcName" LIKE :q OR s."vCashPartyName" LIKE :q '
-            'OR s."vMobileNo" LIKE :q OR s."vChassisNo" LIKE :q OR s."vRegnNo" LIKE :q)'
+            'OR s."vMobileNo" LIKE :q OR s."vChassisNo" LIKE :q OR s."vRegnNo" LIKE :q '
+            'OR EXISTS (SELECT 1 FROM "tblSaleDetl" sd WHERE sd."iSaleID"=s."iSaleID" AND (sd."vProductCode" LIKE :q OR sd."vProductName" LIKE :q)))'
         )
 
     where_sql = " AND ".join(clauses)
@@ -270,3 +271,133 @@ def get_purchase_detail(
         {"pid": pur_id},
     )
     return {"head": head, "items": items}
+
+
+@router.get("/stock-summary")
+def get_stock_summary(
+    user: dict[str, Any] = Depends(require_form_access(2, 108, 109, 110, 148, 169)),
+) -> dict[str, Any]:
+    params = {"cid": COMPANY_ID}
+    row = fetch_one(
+        """
+        SELECT 
+            COUNT(DISTINCT p."iProductID") AS total_skus,
+            COUNT(DISTINCT CASE WHEN COALESCE(sc."fQty", 0) > 0 THEN p."iProductID" END) AS in_stock_skus,
+            COALESCE(SUM(CASE WHEN COALESCE(sc."fQty", 0) > 0 THEN sc."fQty" ELSE 0 END), 0) AS total_positive_qty,
+            COALESCE(SUM(CASE WHEN COALESCE(sc."fQty", 0) > 0 THEN sc."fQty" * COALESCE(p."fPurRate", 0) ELSE 0 END), 0) AS valuation_cost,
+            COALESCE(SUM(CASE WHEN COALESCE(sc."fQty", 0) > 0 THEN sc."fQty" * COALESCE(p."fMRP", 0) ELSE 0 END), 0) AS valuation_mrp,
+            COUNT(DISTINCT CASE WHEN COALESCE(sc."fQty", 0) > 0 AND COALESCE(sc."fQty", 0) <= COALESCE(p."iReOrdLevel", 0) THEN p."iProductID" END) AS low_stock_count,
+            COUNT(DISTINCT CASE WHEN COALESCE(sc."fQty", 0) <= 0 THEN p."iProductID" END) AS zero_stock_count
+        FROM "tblProductMast" p
+        LEFT JOIN "tblProductStockCache" sc ON p."iProductID" = sc."iProductID"
+        WHERE p."iCompID" = :cid
+        """,
+        params,
+    ) or {}
+
+    categories = fetch_all(
+        """
+        SELECT COALESCE(c."vCategoryName", 'Uncategorized') AS category_name,
+               COUNT(p."iProductID") AS item_count,
+               COALESCE(SUM(CASE WHEN COALESCE(sc."fQty",0) > 0 THEN sc."fQty" ELSE 0 END), 0) AS stock_qty,
+               COALESCE(SUM(CASE WHEN COALESCE(sc."fQty",0) > 0 THEN sc."fQty" * COALESCE(p."fPurRate", 0) ELSE 0 END), 0) AS valuation_cost
+        FROM "tblProductMast" p
+        LEFT JOIN "tblProductStockCache" sc ON p."iProductID" = sc."iProductID"
+        LEFT JOIN "tblCategoryMast" c ON p."iCategoryID" = c."iCategoryID"
+        WHERE p."iCompID" = :cid AND COALESCE(sc."fQty",0) > 0
+        GROUP BY c."iCategoryID", c."vCategoryName"
+        ORDER BY valuation_cost DESC
+        LIMIT 10
+        """,
+        params,
+    )
+
+    return {
+        "total_skus": int(row.get("total_skus") or 0),
+        "in_stock_skus": int(row.get("in_stock_skus") or 0),
+        "total_positive_qty": round(float(row.get("total_positive_qty") or 0), 2),
+        "valuation_cost": round(float(row.get("valuation_cost") or 0), 2),
+        "valuation_mrp": round(float(row.get("valuation_mrp") or 0), 2),
+        "low_stock_count": int(row.get("low_stock_count") or 0),
+        "zero_stock_count": int(row.get("zero_stock_count") or 0),
+        "categories": categories,
+    }
+
+
+@router.get("/products/{product_id}/card")
+def get_product_stock_card(
+    product_id: int,
+    user: dict[str, Any] = Depends(require_form_access(2, 108, 109, 110, 148, 169)),
+) -> dict[str, Any]:
+    prod = fetch_one(
+        """
+        SELECT p.*, sc."fQty" AS current_stock, c."vCategoryName", b."vBrandName", u."vUOMCode"
+        FROM "tblProductMast" p
+        LEFT JOIN "tblProductStockCache" sc ON p."iProductID" = sc."iProductID"
+        LEFT JOIN "tblCategoryMast" c ON p."iCategoryID" = c."iCategoryID"
+        LEFT JOIN "tblBrandMast" b ON p."iBrandID" = b."iBrandID"
+        LEFT JOIN "tblUOMMast" u ON p."iUOMID" = u."iUOMID"
+        WHERE p."iProductID" = :pid AND p."iCompID" = :cid
+        """,
+        {"pid": product_id, "cid": COMPANY_ID},
+    )
+    if not prod:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    purchases = fetch_all(
+        """
+        SELECT ph."vPurDateIso" AS date, ph."vPurNo" AS ref_no, 'Purchase' AS tx_type,
+               pd."fQty" AS qty_in, 0.0 AS qty_out, pd."fRate" AS rate, pd."fAmnt" AS amount,
+               COALESCE(l."vAcName", 'Supplier') AS party_name
+        FROM "tblPurDetl" pd
+        JOIN "tblPurHead" ph ON pd."iPurID" = ph."iPurID"
+        LEFT JOIN "tblLedgerMast" l ON ph."iPartyID" = l."iLedgerID"
+        WHERE pd."iProductID" = :pid AND ph."iCompID" = :cid
+        ORDER BY ph."vPurDateIso" ASC, ph."iPurID" ASC
+        """,
+        {"pid": product_id, "cid": COMPANY_ID},
+    )
+
+    sales = fetch_all(
+        """
+        SELECT sh."vSaleDateIso" AS date, sh."vSaleNo" AS ref_no,
+               CASE WHEN sh."iFormType" = 1 THEN 'Job Bill' ELSE 'Parts Sale' END AS tx_type,
+               0.0 AS qty_in, sd."fQty" AS qty_out, sd."fRate" AS rate, sd."fAmnt" AS amount,
+               COALESCE(l."vAcName", sh."vCashPartyName", 'Customer') AS party_name
+        FROM "tblSaleDetl" sd
+        JOIN "tblSaleHead" sh ON sd."iSaleID" = sh."iSaleID"
+        LEFT JOIN "tblLedgerMast" l ON sh."iPartyID" = l."iLedgerID"
+        WHERE sd."iProductID" = :pid AND sh."iCompID" = :cid AND COALESCE(sh."bIsCancelled", 0) = 0
+        ORDER BY sh."vSaleDateIso" ASC, sh."iSaleID" ASC
+        """,
+        {"pid": product_id, "cid": COMPANY_ID},
+    )
+
+    adjustments = fetch_all(
+        """
+        SELECT ah."vAdstDateIso" AS date, 'ADJ-' || CAST(ah."iAdstID" AS TEXT) AS ref_no, 'Adjustment' AS tx_type,
+               CASE WHEN ad."iAdstType" = 0 THEN ad."fAdstQty" ELSE 0.0 END AS qty_in,
+               CASE WHEN ad."iAdstType" != 0 THEN ABS(ad."fAdstQty") ELSE 0.0 END AS qty_out,
+               0.0 AS rate, 0.0 AS amount,
+               'Stock Adjustment' AS party_name
+        FROM "tblAdstDetl" ad
+        JOIN "tblAdstHead" ah ON ad."iAdstID" = ah."iAdstID"
+        WHERE ad."iProductID" = :pid AND ah."iCompID" = :cid
+        ORDER BY ah."vAdstDateIso" ASC, ah."iAdstID" ASC
+        """,
+        {"pid": product_id, "cid": COMPANY_ID},
+    )
+
+    all_tx = purchases + sales + adjustments
+    all_tx.sort(key=lambda x: (x.get("date") or "", x.get("ref_no") or ""))
+
+    running_stock = 0.0
+    for tx in all_tx:
+        running_stock += float(tx.get("qty_in") or 0) - float(tx.get("qty_out") or 0)
+        tx["running_stock"] = round(running_stock, 2)
+
+    return {
+        "product": prod,
+        "current_stock": float(prod.get("current_stock") or 0),
+        "movements": all_tx,
+    }

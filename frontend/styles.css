@@ -418,6 +418,91 @@ tbody tr.clickable { cursor: pointer; }
   .user-info { display: none; }
 }
 
+.badge-purple { background: #f3e8ff; color: #7e22ce; }
+.badge-teal { background: #ccfbf1; color: #0f766e; }
+.badge-orange { background: #ffedd5; color: #c2410c; }
+
+.stock-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.stock-kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  box-shadow: var(--shadow);
+}
+.stock-kpi-card.highlight {
+  border-left: 4px solid var(--primary);
+}
+.stock-kpi-card.success {
+  border-left: 4px solid var(--success);
+}
+.stock-kpi-card.accent {
+  border-left: 4px solid var(--accent);
+}
+.stock-kpi-card.warning {
+  border-left: 4px solid var(--warning);
+}
+.stock-kpi-val {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--text);
+  margin: 4px 0 2px;
+}
+.stock-kpi-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.stock-kpi-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.daybook-balance-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.daybook-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+.daybook-card-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.daybook-card-main {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text);
+}
+.daybook-card-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.date-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 @media print {
   .no-print, .sidebar, .topbar, .app-shell { display: none !important; }
   .modal-backdrop { position: static; background: none; padding: 0; }
