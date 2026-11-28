@@ -409,7 +409,7 @@ def get_daybook(
     vchr_rows = fetch_all(
         """
         SELECT vh."iVchrID", vh."vVchrNo", vh."vVchrDate", vh."vVchrDateIso", vh."iVchrType",
-               vh."vVchrFrom", vh."vBillNo", vh."vRemarks",
+               vh."vVchrFrom", vh."iBillID", vh."vBillNo", vh."vRemarks",
                vd."iLedgerID", vd."iAmntType", vd."fAmnt",
                vd."vInstNo" AS vChequeNo, vd."vNarration", lm."vAcName", lm."vAcCode", lm."iAcSubHeadID"
         FROM "tblVchrHead" vh
@@ -421,7 +421,7 @@ def get_daybook(
         params,
     )
 
-    # Group by Voucher ID
+    # Group by Voucher ID for cash/bank calculation and manual vouchers
     vouchers_map: dict[int, dict[str, Any]] = {}
     day_cash_in = 0.0
     day_cash_out = 0.0
@@ -439,8 +439,9 @@ def get_daybook(
                 "date": r.get("vVchrDateIso"),
                 "voucher_type": r.get("iVchrType"),
                 "voucher_type_label": VCHR_TYPE_LABELS.get(r.get("iVchrType"), "Voucher"),
-                "voucher_from": r.get("vVchrFrom"),
+                "voucher_from": (r.get("vVchrFrom") or "").strip(),
                 "voucher_from_label": VCHR_FROM_LABELS.get((r.get("vVchrFrom") or "").strip(), r.get("vVchrFrom") or "Voucher"),
+                "bill_id": r.get("iBillID"),
                 "bill_no": r.get("vBillNo"),
                 "remarks": r.get("vRemarks"),
                 "debit_lines": [],
@@ -494,6 +495,116 @@ def get_daybook(
     elif scope == "journal":
         vouchers_list = [v for v in vouchers_list if v["voucher_type"] in (2, 3, 4, 5)]
 
+    # Batch-lookup Sale & Purchase bills so Day Book shows Party Name, Bill No, and Total Bill Amount (no GST bifurcation)
+    sale_ids = sorted({int(v["bill_id"]) for v in vouchers_list if v["voucher_from"] in ("SB", "JB") and v.get("bill_id")})
+    pur_ids = sorted({int(v["bill_id"]) for v in vouchers_list if v["voucher_from"] == "PB" and v.get("bill_id")})
+
+    sale_map: dict[int, dict[str, Any]] = {}
+    if sale_ids:
+        placeholders = ", ".join(str(sid) for sid in sale_ids)
+        sale_rows = fetch_all(
+            f"""
+            SELECT s."iSaleID", s."vSaleNoPrefix", s."vSaleNo", s."vCashPartyName",
+                   l."vAcName" AS party_name, s."fNetAmnt", s."iFormType"
+            FROM "tblSaleHead" s
+            LEFT JOIN "tblLedgerMast" l ON s."iPartyID" = l."iLedgerID"
+            WHERE s."iSaleID" IN ({placeholders})
+            """
+        )
+        for sr in sale_rows:
+            sale_map[int(sr["iSaleID"])] = sr
+
+    pur_map: dict[int, dict[str, Any]] = {}
+    if pur_ids:
+        placeholders = ", ".join(str(pid) for pid in pur_ids)
+        pur_rows = fetch_all(
+            f"""
+            SELECT p."iPurID", p."vPurNo", p."vPurNoAuto", l."vAcName" AS supplier_name, p."fNetAmnt"
+            FROM "tblPurHead" p
+            LEFT JOIN "tblLedgerMast" l ON p."iPartyID" = l."iLedgerID"
+            WHERE p."iPurID" IN ({placeholders})
+            """
+        )
+        for pr in pur_rows:
+            pur_map[int(pr["iPurID"])] = pr
+
+    # Build clean Day Book entries collapsed by bill where applicable
+    seen_bills: set[tuple[str, int]] = set()
+    clean_entries: list[dict[str, Any]] = []
+
+    for v in vouchers_list:
+        vf = v["voucher_from"]
+        bid = int(v["bill_id"]) if v.get("bill_id") else 0
+
+        if vf in ("SB", "JB") and bid and bid in sale_map:
+            key = ("SALE", bid)
+            if key in seen_bills:
+                continue
+            seen_bills.add(key)
+            sr = sale_map[bid]
+            prefix = (sr.get("vSaleNoPrefix") or "").strip()
+            no = (sr.get("vSaleNo") or "").strip()
+            bill_no = f"{prefix}{no}" if prefix else no
+            party_name = (sr.get("party_name") or sr.get("vCashPartyName") or "Cash Customer").strip()
+            clean_entries.append({
+                "voucher_id": v["voucher_id"],
+                "bill_id": bid,
+                "open_kind": "sale",
+                "bill_no": bill_no or v["voucher_no"],
+                "voucher_no": v["voucher_no"],
+                "voucher_type": v["voucher_type"],
+                "voucher_type_label": v["voucher_type_label"],
+                "voucher_from_label": "Job Bill" if sr.get("iFormType") == 1 else "Parts Sale",
+                "party_name": party_name,
+                "amount": round(float(sr.get("fNetAmnt") or v["amount"]), 2),
+            })
+        elif vf == "PB" and bid and bid in pur_map:
+            key = ("PUR", bid)
+            if key in seen_bills:
+                continue
+            seen_bills.add(key)
+            pr = pur_map[bid]
+            bill_no = (pr.get("vPurNo") or pr.get("vPurNoAuto") or v["voucher_no"]).strip()
+            party_name = (pr.get("supplier_name") or "Supplier").strip()
+            clean_entries.append({
+                "voucher_id": v["voucher_id"],
+                "bill_id": bid,
+                "open_kind": "purchase",
+                "bill_no": bill_no,
+                "voucher_no": v["voucher_no"],
+                "voucher_type": v["voucher_type"],
+                "voucher_type_label": v["voucher_type_label"],
+                "voucher_from_label": "Parts Purchase",
+                "party_name": party_name,
+                "amount": round(float(pr.get("fNetAmnt") or v["amount"]), 2),
+            })
+        else:
+            # Manual voucher or other type: pick main counterparty (skip Cash/Bank/GST/Round Off if another party exists)
+            all_lines = v["debit_lines"] + v["credit_lines"]
+            non_cash_party = [
+                l["ledger_name"]
+                for l in all_lines
+                if l.get("ledger_name")
+                and l.get("subhead_id") not in (5, 22, 26)
+                and not any(k in l["ledger_name"].upper() for k in ("SGST", "CGST", "IGST", "ROUND OFF", "DISCOUNT"))
+            ]
+            if not non_cash_party:
+                non_cash_party = [l["ledger_name"] for l in all_lines if l.get("ledger_name")]
+            party_name = non_cash_party[0] if non_cash_party else (v.get("remarks") or "Voucher")
+            bill_no = (v.get("bill_no") or "").strip() or v["voucher_no"]
+            clean_entries.append({
+                "voucher_id": v["voucher_id"],
+                "bill_id": bid or None,
+                "open_kind": "voucher",
+                "bill_no": bill_no,
+                "voucher_no": v["voucher_no"],
+                "voucher_type": v["voucher_type"],
+                "voucher_type_label": v["voucher_type_label"],
+                "voucher_from_label": v["voucher_from_label"],
+                "party_name": party_name,
+                "amount": round(float(v["amount"] or 0), 2),
+            })
+
     closing_cash = round(opening_cash + day_cash_in - day_cash_out, 2)
     closing_bank = round(opening_bank + day_bank_in - day_bank_out, 2)
 
@@ -511,6 +622,6 @@ def get_daybook(
         "closing_bank": closing_bank,
         "total_debit": round(total_debit, 2),
         "total_credit": round(total_credit, 2),
-        "vouchers_count": len(vouchers_list),
-        "vouchers": vouchers_list,
+        "vouchers_count": len(clean_entries),
+        "vouchers": clean_entries,
     }

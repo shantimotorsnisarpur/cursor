@@ -1166,30 +1166,27 @@ async function renderDayBook(container, targetDate = "", scope = "all") {
           <table>
             <thead>
               <tr>
-                <th>Voucher No</th>
+                <th>Bill No</th>
                 <th>Type</th>
-                <th>Source</th>
-                <th>Debit (Dr) Particulars</th>
-                <th>Credit (Cr) Particulars</th>
-                <th>Narration / Remarks</th>
-                <th class="num">Amount</th>
+                <th>Party Name</th>
+                <th class="num">Total Amount</th>
               </tr>
             </thead>
             <tbody>
               ${data.vouchers.length ? data.vouchers.map((v) => {
                 const typeCls = v.voucher_type === 1 ? "badge-green" : v.voucher_type === 0 ? "badge-amber" : "badge-slate";
-                const drHtml = v.debit_lines.map((l) => `<div><strong>${esc(l.ledger_name)}</strong> <small style="color:var(--muted)">(₹${fmtMoney(l.amount)})</small></div>`).join("");
-                const crHtml = v.credit_lines.map((l) => `<div><strong>${esc(l.ledger_name)}</strong> <small style="color:var(--muted)">(₹${fmtMoney(l.amount)})</small></div>`).join("");
-                return `<tr class="clickable" onclick="openVoucherModal(${v.voucher_id})">
-                  <td><strong>${esc(v.voucher_no)}</strong></td>
-                  <td><span class="badge ${typeCls}">${esc(v.voucher_type_label)}</span></td>
-                  <td><span class="badge badge-slate">${esc(v.voucher_from_label)}</span></td>
-                  <td>${drHtml || "-"}</td>
-                  <td>${crHtml || "-"}</td>
-                  <td>${esc(v.remarks || "")}</td>
-                  <td class="num"><strong>₹${fmtMoney(v.amount)}</strong></td>
+                const onClick = v.open_kind === "sale" && v.bill_id
+                  ? `openPartsSaleModal(${v.bill_id})`
+                  : v.open_kind === "purchase" && v.bill_id
+                  ? `openPurchaseModal(${v.bill_id})`
+                  : `openVoucherModal(${v.voucher_id})`;
+                return `<tr class="clickable" onclick="${onClick}">
+                  <td><strong>${esc(v.bill_no || v.voucher_no)}</strong></td>
+                  <td><span class="badge ${typeCls}">${esc(v.voucher_from_label || v.voucher_type_label)}</span></td>
+                  <td><strong>${esc(v.party_name || "-")}</strong></td>
+                  <td class="num"><strong style="font-size:14px">₹${fmtMoney(v.amount)}</strong></td>
                 </tr>`;
-              }).join("") : '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted)">No transactions recorded on this day.</td></tr>'}
+              }).join("") : '<tr><td colspan="4" style="text-align:center;padding:24px;color:var(--muted)">No transactions recorded on this day.</td></tr>'}
             </tbody>
           </table>
         </div>
